@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AyurChain Verification</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><h1>Ayur<span>Chain</span> - Product verification</h1><nav><a href="index.html">Home</a></nav></header>
+<main><div id="out" class="card">Loading...</div></main>
+<script src="app.js"></script>
+<script>
+const id = new URLSearchParams(location.search).get("id") || "";
+const LABELS = { COLLECTED: "Harvest registered", EDITED_BY_LAB: "Edited by laboratory", LAB_APPROVED: "Laboratory approved", LAB_REJECTED: "Laboratory rejected" };
+
+fetch("/api/public/batch/" + encodeURIComponent(id))
+  .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Error"); return d; })
+  .then(render)
+  .catch((e) => { $("out").innerHTML = `<span class="err">${esc(e.message)}</span>`; });
+
+function render(d) {
+  const b = d.batch, i = d.integrity, c = d.certificate;
+  let m = {}; try { m = JSON.parse(b.image_metrics || "{}"); } catch {}
+
+  function describe(e) {
+    const x = e.data || {};
+    if (e.type === "COLLECTED") return `Farmer ${esc(d.farmer_name)} registered ${esc(x.quantity)} ${esc(x.unit)} of ${esc(x.name)} from ${esc(x.location || "an unspecified location")}. Photo check: ${esc(x.image_verdict)}.`;
+    if (e.type === "EDITED_BY_LAB") return "Laboratory corrected: " + Object.entries(x.changes || {}).map(([k, v]) => `${esc(k)}: ${esc(v.from)} to ${esc(v.to)}`).join("; ") + ".";
+    if (e.type === "LAB_APPROVED") return `Approved as GOOD by ${esc(x.lab_name)}. Remark: ${esc(x.remark)}. Certificate ${esc(x.certificate_id)} issued.`;
+    if (e.type === "LAB_REJECTED") return `Rejected as BAD / altered by ${esc(x.lab_name)}. Remark: ${esc(x.remark)}.`;
+    return "";
+  }
+
+  const banner = b.status === "certified"
+    ? `<div class="banner ok">CERTIFIED by ${esc(d.lab.name)} (demo laboratory, sample certificate)</div>`
+    : b.status === "rejected"
+    ? `<div class="banner bad">REJECTED - flagged by the laboratory as altered or unsafe. Do not use.</div>`
+    : `<div class="banner wait">AWAITING LABORATORY REVIEW - not yet certified</div>`;
+
+  const failed = [];
+  if (!i.ledger_ok) failed.push("ledger blocks do not match");
+  if (!i.record_ok) failed.push("batch record differs from what was written to the ledger");
+  if (!i.image_ok) failed.push("photo differs from its recorded hash");
+  if (!i.certificate_ok) failed.push("certificate signature or ledger link is invalid");
+  const integrity = i.all_ok
+    ? `<span class="ok">VERIFIED - records match the ledger</span>`
+    : `<span class="bad">TAMPERING DETECTED - ${esc(failed.join("; "))}</span>`;
+
+  const hasGps = typeof b.lat === "number" && typeof b.lng === "number";
+  const map = hasGps
+    ? `<iframe title="Collection location" width="100%" height="220" style="border:1px solid #ddd;border-radius:6px"
+        src="https://www.openstreetmap.org/export/embed.html?bbox=${b.lng - 0.3}%2C${b.lat - 0.2}%2C${b.lng + 0.3}%2C${b.lat + 0.2}&layer=mapnik&marker=${b.lat}%2C${b.lng}"></iframe>` : "";
+
+  const certHtml = c ? `<div class="card" style="border-color:#b8923a">
+      <h3>Laboratory certificate (DEMO)</h3>
+      <p><b>${esc(c.certificate_id)}</b><br>
+      Product: ${esc(c.product)} (${esc(c.botanical_name)})<br>
+      Quantity: ${esc(c.quantity)} ${esc(c.unit)} - Origin: ${esc(c.origin)}<br>
+      Result: <span class="ok">${esc(c.result)}</span><br>
+      Remark: ${esc(c.remark)}<br>
+      Tested at: ${esc(c.lab_name)} - Signed by: <b>${esc(c.signed_by)}</b><br>
+      Issued: ${esc(c.issued_at)}</p>
+      <p>Signature: ${c.signature_valid ? '<span class="ok">valid</span>' : '<span class="bad">INVALID</span>'}
+         - Recorded on ledger: ${c.on_ledger ? '<span class="ok">yes</span>' : '<span class="bad">no</span>'}</p>
+      <p class="muted">Certificate hash: <code>${esc(c.cert_hash)}</code><br>Ed25519 signature: <code>${esc(c.signature)}</code></p>
+      <p class="muted">${esc(c.notice)}</p>
+      <button class="noprint alt" onclick="window.print()">Print certificate</button></div>` : "";
+
+  $("out").className = "";
+  $("out").innerHTML = `${banner}
+  <div class="card">
+    <div class="grid"><div>
+      <h2>${esc(b.name)} <small class="muted">${esc(b.botanical_name)}</small></h2>
+      <p>Batch: <b>${esc(b.id)}</b><br>Quantity: ${esc(b.quantity)} ${esc(b.unit)}<br>
+      Farmer: ${esc(d.farmer_name)}<br>Harvest date: ${esc(b.collected_on)}<br>
+      Planned selling date: ${esc(b.sell_on || "not set")}<br>
+      Origin: ${esc(b.location || "not set")} ${hasGps ? `(${esc(b.lat)}, ${esc(b.lng)})` : ""}</p>
+      <p>${esc(b.description)}</p>
+    </div><div>
+      ${b.has_image ? `<img class="photo" src="/api/public/batch/${encodeURIComponent(b.id)}/image" alt="Product photo">` : `<p class="muted">No photo (sample batch)</p>`}
+      <p>Photo check (demo): ${verdictBadge(b.image_verdict)}<br><span class="muted">${esc(b.image_reason)}</span><br>
+      <span class="muted">${m.brightness !== undefined ? `Brightness ${esc(m.brightness)}, sharpness ${esc(m.sharpness)}, plant-like colour ${esc(m.plant_colour_pct)}%` : ""}</span></p>
+    </div></div>
+    ${b.lab_remark ? `<p><b>Laboratory remark:</b> ${esc(b.lab_remark)}</p>` : ""}
+    ${map}
+  </div>
+  ${certHtml}
+  <div class="card">
+    <h3>Record integrity</h3>
+    <p>${integrity}</p>
+    <h3>Supply-chain timeline</h3>
+    ${d.events.map((e) => `<div class="step"><b>${esc(LABELS[e.type] || e.type)}</b> <span class="muted">${esc(e.created_at)} UTC</span><br>
+      ${describe(e)}<br>Ledger block #${esc(e.block_idx)}:
+      <span class="${e.verified ? "ok" : "bad"}">${e.verified ? "valid" : "INVALID"}</span><br><code>${esc(e.block_hash)}</code></div>`).join("")}
+    <p><img alt="QR code" src="/api/qr/${encodeURIComponent(b.id)}" width="150"></p>
+    <p class="muted">The ledger is a signed hash-chain. The integrity check shows records were not changed after being written. It does not independently prove where a plant was physically collected or that a product is genuine.</p>
+  </div>`;
+}
+</script>
+</body>
+</html>

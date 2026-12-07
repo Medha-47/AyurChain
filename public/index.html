@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AyurChain</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Ayur<span>Chain</span></h1>
+  <nav><a href="explorer.html">Ledger explorer</a></nav>
+</header>
+<main>
+  <div class="card">
+    <h2>Trace Ayurvedic products from farm to consumer</h2>
+    <p>Farmers register a harvest with a photo, an authorised laboratory reviews and certifies it, and every step is written to a signed, tamper-evident ledger. Consumers scan a QR code to see the full journey. No account needed.</p>
+    <p class="muted">Prototype with sample data. The laboratory here is a demo lab and its certificates are demo certificates. The ledger detects later changes to records; it cannot by itself prove a plant was collected where claimed.</p>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Farmer portal</h3>
+      <p>Register harvests, upload a photo, get a QR code.</p>
+      <a class="btn" href="farmer-login.html">Farmer login</a>
+    </div>
+    <div class="card">
+      <h3>Laboratory / processing unit</h3>
+      <p>Review batches, edit details, approve or reject, issue a certificate.</p>
+      <a class="btn" href="lab-login.html">Laboratory login</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Verify a product</h3>
+    <p class="muted">Consumers normally scan the QR code. You can also type a batch ID.</p>
+    <input id="bid" placeholder="e.g. AYR-ASH-DEMO-0001">
+    <button onclick="if($('bid').value.trim())location.href='verify.html?id='+encodeURIComponent($('bid').value.trim())">Verify</button>
+    <h4 style="margin-top:18px">Sample batches</h4>
+    <div id="samples">Loading...</div>
+  </div>
+</main>
+<script src="app.js"></script>
+<script>
+fetch("/api/public/batches").then(r => r.json()).then(rows => {
+  $("samples").innerHTML = rows.map(b =>
+    `<div class="row"><span><a href="verify.html?id=${encodeURIComponent(b.id)}">${esc(b.id)}</a> - ${esc(b.name)}</span>${badge(b.status)}</div>`
+  ).join("") || "No batches yet.";
+}).catch(() => { $("samples").textContent = "Could not load batches."; });
+</script>
+</body>
+</html>

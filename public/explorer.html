@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AyurChain Ledger Explorer</title>
+<style>
+body{margin:0;font-family:Georgia,serif;background:#faf6ea;color:#2b2b2b}
+header{background:#1f3d2b;color:#faf6ea;padding:16px 24px}
+main{max-width:900px;margin:24px auto;padding:0 16px}
+table{width:100%;border-collapse:collapse;background:#fff}
+td,th{border:1px solid #e3dcc6;padding:6px;font-size:13px;text-align:left;word-break:break-all}
+.ok{color:#1f6b3a}.bad{color:#a33;font-weight:bold}
+</style>
+</head>
+<body>
+<header><h2 style="margin:0">AyurChain Ledger Explorer</h2></header>
+<main>
+  <p id="status">Loading...</p>
+  <div style="overflow-x:auto"><table id="t"></table></div>
+</main>
+<script>
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+fetch("/api/public/chain").then(r => r.json()).then(d => {
+  document.getElementById("status").innerHTML =
+    `Chain status: <b class="${d.chain_valid ? "ok" : "bad"}">${d.chain_valid ? "VALID" : "BROKEN"}</b>`;
+  document.getElementById("t").innerHTML =
+    "<tr><th>#</th><th>Time</th><th>Batch</th><th>Event</th><th>Block hash</th><th>OK</th></tr>" +
+    d.blocks.map(b => `<tr><td>${b.idx}</td><td>${new Date(b.ts * 1000).toLocaleString()}</td>
+      <td>${esc(b.batch_id)}</td><td>${esc(b.event_type)}</td><td>${esc(b.block_hash)}</td>
+      <td class="${b.valid ? "ok" : "bad"}">${b.valid ? "yes" : "NO"}</td></tr>`).join("");
+});
+</script>
+</body>
+</html>

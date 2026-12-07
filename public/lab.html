@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laboratory - AyurChain</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Ayur<span>Chain</span> - Demo Lab</h1>
+  <nav><span id="who"></span><button class="link" onclick="logout('lab-login.html')">Logout</button></nav>
+</header>
+<main>
+  <div class="card">
+    <h2>Batches from farmers</h2>
+    <label>Show</label>
+    <select id="filter" onchange="renderList()">
+      <option value="submitted">Pending review</option>
+      <option value="all">All batches</option>
+      <option value="certified">Certified</option>
+      <option value="rejected">Rejected</option>
+    </select>
+    <div id="list" style="margin-top:10px">Loading...</div>
+  </div>
+  <div id="detail"></div>
+</main>
+<script src="app.js"></script>
+<script>
+const user = guard("laboratory", "lab-login.html");
+if (user) $("who").textContent = user.name;
+let batches = [];
+let selected = null;
+
+async function load(openId) {
+  try {
+    batches = await api("/api/batches");
+    renderList();
+    if (openId) openBatch(openId);
+  } catch (e) {
+    if (e.status === 401) return logout("lab-login.html");
+    $("list").textContent = e.message;
+  }
+}
+
+function renderList() {
+  const f = $("filter").value;
+  const rows = batches.filter((b) => f === "all" || b.status === f);
+  $("list").innerHTML = rows.map((b) =>
+    `<div class="row"><div><b>${esc(b.name)}</b> ${badge(b.status)}<br>
+      <span class="muted">${esc(b.id)} - ${esc(b.quantity)} ${esc(b.unit)} - farmer ${esc(b.farmer_name)} - photo check ${esc(b.image_verdict)}</span></div>
+      <button type="button" onclick="openBatch('${esc(b.id)}')">Review</button></div>`
+  ).join("") || "Nothing here.";
+}
+
+function field(id, label, value, type = "text") {
+  return `<div><label>${label}</label><input id="${id}" type="${type}" value="${esc(value)}" ${selected.status !== "submitted" ? "disabled" : ""}></div>`;
+}
+
+function openBatch(id) {
+  const b = batches.find((x) => x.id === id);
+  if (!b) return;
+  selected = b;
+  const locked = b.status !== "submitted";
+  let m = {}; try { m = JSON.parse(b.image_metrics || "{}"); } catch {}
+  const enc = encodeURIComponent(b.id);
+  $("detail").innerHTML = `<div class="card" id="reviewCard">
+    <h2>Review ${esc(b.id)} ${badge(b.status)}</h2>
+    <div class="grid"><div>
+      ${b.image_hash ? `<img class="photo" src="/api/public/batch/${enc}/image" alt="Farmer photo">` : `<p class="muted">No photo (sample batch)</p>`}
+      <p>Photo check (demo): ${verdictBadge(b.image_verdict)}<br><span class="muted">${esc(b.image_reason)}</span><br>
+      <span class="muted">${m.brightness !== undefined ? `Brightness ${esc(m.brightness)}, sharpness ${esc(m.sharpness)}, plant-like colour ${esc(m.plant_colour_pct)}%` : ""}</span></p>
+      <p class="muted">Farmer: ${esc(b.farmer_name)}</p>
+    </div><div>
+      ${field("e_name", "Plant name", b.name)}
+      ${field("e_bot", "Botanical name", b.botanical_name)}
+      ${field("e_qty", "Quantity (kg)", b.quantity, "number")}
+      ${field("e_cdate", "Harvest date", b.collected_on, "date")}
+      ${field("e_sdate", "Selling date", b.sell_on, "date")}
+      ${field("e_loc", "Location", b.location)}
+      ${field("e_lat", "Latitude", b.lat)}
+      ${field("e_lng", "Longitude", b.lng)}
+    </div></div>
+    <label>Product explanation</label>
+    <textarea id="e_desc" ${locked ? "disabled" : ""}>${esc(b.description)}</textarea>
+    ${locked ? `<p><b>Lab remark:</b> ${esc(b.lab_remark)}</p>
+      <a class="btn" href="verify.html?id=${enc}" target="_blank">Open public page</a>`
+    : `<button class="alt" type="button" onclick="saveEdits()">Save edits</button>
+      <label>Remark (required for approve or reject)</label>
+      <textarea id="remark" placeholder="e.g. Moisture and appearance within range"></textarea>
+      <button class="good" type="button" onclick="decide('approve')">Approve (Good)</button>
+      <button class="danger" type="button" onclick="decide('reject')">Reject (Bad / altered)</button>`}
+    <div id="msg" style="margin-top:8px"></div>
+  </div>`;
+  $("reviewCard").scrollIntoView({ behavior: "smooth" });
+}
+
+function formBody() {
+  return JSON.stringify({
+    name: $("e_name").value, botanical_name: $("e_bot").value, quantity: $("e_qty").value,
+    collected_on: $("e_cdate").value, sell_on: $("e_sdate").value, location: $("e_loc").value,
+    lat: $("e_lat").value, lng: $("e_lng").value, description: $("e_desc").value,
+  });
+}
+
+async function saveEdits() {
+  try {
+    const r = await api(`/api/lab/batches/${encodeURIComponent(selected.id)}`, { method: "PUT", body: formBody() });
+    await load(selected.id);
+    $("msg").className = "ok";
+    $("msg").textContent = r.changed ? `Saved. ${r.changed} field(s) changed and recorded on the ledger.` : "No changes to save.";
+  } catch (e) { $("msg").className = "err"; $("msg").textContent = e.message; }
+}
+
+async function decide(decision) {
+  const remark = $("remark").value.trim();
+  if (remark.length < 3) { $("msg").className = "err"; $("msg").textContent = "Please write a remark first."; return; }
+  try {
+    await api(`/api/lab/batches/${encodeURIComponent(selected.id)}`, { method: "PUT", body: formBody() });
+    await api(`/api/lab/batches/${encodeURIComponent(selected.id)}/decision`, {
+      method: "POST", body: JSON.stringify({ decision, remark }),
+    });
+    await load(selected.id);
+    $("msg").className = "ok";
+    $("msg").textContent = decision === "approve"
+      ? "Approved. Demo certificate signed and recorded on the ledger."
+      : "Rejected. Recorded on the ledger as altered/bad.";
+  } catch (e) { $("msg").className = "err"; $("msg").textContent = e.message; }
+}
+
+if (user) load();
+</script>
+</body>
+</html>

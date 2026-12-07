@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Farmer - AyurChain</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Ayur<span>Chain</span> - Farmer</h1>
+  <nav><span id="who"></span><button class="link" onclick="logout('farmer-login.html')">Logout</button></nav>
+</header>
+<main>
+  <div class="card">
+    <h2>Register a harvest</h2>
+    <div class="grid">
+      <div><label>Plant name *</label><input id="name" placeholder="e.g. Neem"></div>
+      <div><label>Botanical name</label><input id="botanical" placeholder="e.g. Azadirachta indica"></div>
+      <div><label>Quantity (kg) *</label><input id="qty" type="number" min="0" step="any"></div>
+      <div><label>Harvest date *</label><input id="cdate" type="date"></div>
+      <div><label>Date you plan to sell</label><input id="sdate" type="date"></div>
+      <div><label>Location</label><input id="loc" placeholder="Village, district, state"></div>
+      <div><label>Latitude</label><input id="lat" placeholder="e.g. 24.4716"></div>
+      <div><label>Longitude</label><input id="lng" placeholder="e.g. 74.8742"></div>
+    </div>
+    <button class="alt" type="button" onclick="useGps()">Use my GPS location</button>
+
+    <label>Product explanation</label>
+    <textarea id="desc" placeholder="Describe the product: part used, how it was harvested and dried, etc."></textarea>
+
+    <label>Photo of the product *</label>
+    <button class="alt" type="button" onclick="$('fileUpload').click()">Upload image</button>
+    <button class="alt" type="button" onclick="$('fileCamera').click()">Take a photo</button>
+    <input id="fileUpload" type="file" accept="image/*" style="display:none" onchange="onPhoto(this)">
+    <input id="fileCamera" type="file" accept="image/*" capture="environment" style="display:none" onchange="onPhoto(this)">
+    <div style="margin-top:10px"><img id="preview" class="photo" style="display:none" alt="Preview"></div>
+    <div id="photoMsg" class="muted"></div>
+
+    <button type="button" onclick="submitBatch()">Create batch and QR</button>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card"><h2>My batches</h2><div id="list">Loading...</div></div>
+</main>
+<script src="app.js"></script>
+<script>
+const user = guard("farmer", "farmer-login.html");
+if (user) $("who").textContent = user.name;
+let photoDataUrl = null;
+
+function fileToJpegDataUrl(file, maxSide = 1024) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * s);
+      c.height = Math.round(img.height * s);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not read this image. Try a JPG or PNG.")); };
+    img.src = url;
+  });
+}
+
+async function onPhoto(input) {
+  const f = input.files[0];
+  if (!f) return;
+  $("photoMsg").textContent = "Checking photo...";
+  try {
+    photoDataUrl = await fileToJpegDataUrl(f);
+    $("preview").src = photoDataUrl;
+    $("preview").style.display = "block";
+    const r = await api("/api/check-image", { method: "POST", body: JSON.stringify({ image: photoDataUrl }) });
+    $("photoMsg").innerHTML = `AI image check (demo): ${verdictBadge(r.verdict)} ${esc(r.reason)}<br>
+      <small>Brightness ${esc(r.metrics.brightness)}, sharpness ${esc(r.metrics.sharpness)}, plant-like colour ${esc(r.metrics.plant_colour_pct)}%.
+      This is a simple screening aid, not proof of quality.</small>`;
+  } catch (e) {
+    photoDataUrl = null;
+    $("photoMsg").textContent = e.message;
+  }
+  input.value = "";
+}
+
+function useGps() {
+  if (!navigator.geolocation) return alert("GPS not available. Type coordinates manually.");
+  navigator.geolocation.getCurrentPosition(
+    (p) => { $("lat").value = p.coords.latitude.toFixed(5); $("lng").value = p.coords.longitude.toFixed(5); },
+    () => alert("GPS unavailable or blocked. Type coordinates manually (demo fallback).")
+  );
+}
+
+async function submitBatch() {
+  $("msg").className = "";
+  if (!photoDataUrl) { $("msg").className = "err"; $("msg").textContent = "Please add a photo first."; return; }
+  try {
+    const j = await api("/api/batches", { method: "POST", body: JSON.stringify({
+      name: $("name").value, botanical_name: $("botanical").value, quantity: $("qty").value,
+      collected_on: $("cdate").value, sell_on: $("sdate").value, location: $("loc").value,
+      lat: $("lat").value, lng: $("lng").value, description: $("desc").value, image: photoDataUrl,
+    })});
+    const enc = encodeURIComponent(j.id);
+    $("msg").className = "ok";
+    $("msg").innerHTML = `Batch created: ${esc(j.id)} (photo check: ${esc(j.image_verdict)}). Sent to the laboratory.<br>
+      <img src="/api/qr/${enc}" width="140" alt="QR"> <a href="verify.html?id=${enc}" target="_blank">Open public page</a>`;
+    ["name","botanical","qty","cdate","sdate","loc","lat","lng","desc"].forEach((k) => $(k).value = "");
+    photoDataUrl = null; $("preview").style.display = "none"; $("photoMsg").textContent = "";
+    loadList();
+  } catch (e) {
+    if (e.status === 401) return logout("farmer-login.html");
+    $("msg").className = "err"; $("msg").textContent = e.message;
+  }
+}
+
+async function loadList() {
+  try {
+    const rows = await api("/api/batches");
+    $("list").innerHTML = rows.map((b) => {
+      const enc = encodeURIComponent(b.id);
+      return `<div class="row"><div>
+        <b>${esc(b.name)}</b> ${badge(b.status)}<br>
+        <span class="muted">${esc(b.id)} - ${esc(b.quantity)} ${esc(b.unit)} - harvested ${esc(b.collected_on)} - selling ${esc(b.sell_on || "not set")}</span><br>
+        Photo check: ${verdictBadge(b.image_verdict)}
+        ${b.lab_remark ? `<br>Lab remark: ${esc(b.lab_remark)}` : ""}<br>
+        <a href="verify.html?id=${enc}" target="_blank">Public page</a></div>
+        <div><img src="/api/qr/${enc}" width="100" alt="QR"><br><a href="/api/qr/${enc}" download="${esc(b.id)}-qr.png">Download QR</a></div></div>`;
+    }).join("") || "No batches yet.";
+  } catch (e) {
+    if (e.status === 401) return logout("farmer-login.html");
+    $("list").textContent = e.message;
+  }
+}
+if (user) loadList();
+</script>
+</body>
+</html>
