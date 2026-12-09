@@ -10,14 +10,16 @@
 <header class="top" id="topbar"></header>
 <div id="out"><main class="wrap"><div class="card" style="margin-top:24px">Loading...</div></main></div>
 <script src="app.js"></script>
+<script src="/vendor/ethers/ethers.umd.min.js"></script>
 <script>
 const id = new URLSearchParams(location.search).get("id") || "";
 const LABELS = { COLLECTED: "Harvest registered", EDITED_BY_LAB: "Edited by laboratory", LAB_APPROVED: "Laboratory approved", LAB_REJECTED: "Laboratory rejected" };
 
 fetch("/api/public/batch/" + encodeURIComponent(id))
   .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Error"); return d; })
-  .then(render)
-  .catch((e) => {
+  .then((d) => { render(d); loadChain(d); })
+  .catch(async (e) => {
+    if (await chainOnly()) return;
     $("out").innerHTML = `<main class="wrap"><div class="card" style="margin-top:24px"><h3>Batch not found</h3>
       <p class="err">${esc(e.message)}</p><a class="btn primary" href="index.html">Back to scanner</a></div></main>`;
   });
@@ -144,6 +146,7 @@ function render(d) {
 
     <div>
       ${certHtml}
+      <div class="card" id="chainCard"><h3>On-chain proof</h3><p class="muted" style="margin:0">Checking the public blockchain...</p></div>
       <div class="card"><h3>Product photo</h3>
         ${b.has_image ? `<img class="photo" src="/api/public/batch/${encodeURIComponent(b.id)}/image" alt="Product photo">` : `<p class="muted">No photo (sample batch).</p>`}
         <div class="check ${{ Good: "good", Suspicious: "warn", Bad: "bad" }[b.image_verdict] || "warn"}"><b>Photo check (demo): ${esc(b.image_verdict)}</b><br>${esc(b.image_reason)}
@@ -164,6 +167,99 @@ function render(d) {
       <div class="card" style="text-align:center"><h3>Batch QR</h3>${qrBlock(b.id, 150)}</div>
     </div>
   </div></main>`;
+}
+
+/* ---------- On-chain proof (read straight from the public blockchain) ---------- */
+async function readChain(cfg, batchId) {
+  const provider = new ethers.JsonRpcProvider(cfg.rpc, cfg.chainId, { staticNetwork: ethers.Network.from(cfg.chainId) });
+  const c = new ethers.Contract(cfg.contract, cfg.abi, provider);
+  const b = await c.getBatch(ethers.id(batchId));
+  const names = {};
+  for (const a of [b.farmer, b.lab]) {
+    if (a !== ethers.ZeroAddress) { try { names[a] = await c.displayName(a); } catch {} }
+  }
+  return {
+    status: Number(b.status), farmer: b.farmer, lab: b.lab, dataHash: b.dataHash, certHash: b.certHash,
+    snapshotHash: b.snapshotHash, registeredAt: Number(b.registeredAt), decidedAt: Number(b.decidedAt), names,
+  };
+}
+
+function paintChain(el, cfg, d, c, extra) {
+  const t = (extra && extra.txs) || {};
+  const ip = (extra && extra.ipfs) || {};
+  const statusName = ["Not on-chain", "Registered", "Certified", "Rejected"][c.status];
+  if (c.status === 0) {
+    el.innerHTML = `<h3>On-chain proof</h3><div class="verdict no">NOT FOUND ON THE BLOCKCHAIN</div>
+      <p class="muted" style="margin:0">This batch has not been anchored yet.</p>`;
+    return;
+  }
+  const checks = [];
+  if (d) {
+    const events = d.events || [];
+    const first = events.find((e) => e.type === "COLLECTED");
+    const last = events[events.length - 1];
+    const dbStatus = { submitted: 1, certified: 2, rejected: 3 }[d.batch.status];
+    checks.push(["Original record matches the registered hash", !!first && c.dataHash.toLowerCase() === "0x" + first.data.snapshot_hash, false]);
+    if (c.status === 1 && dbStatus > 1) checks.push(["Lab decision not anchored on-chain yet", true, true]);
+    else checks.push(["Status matches the chain (" + statusName + ")", dbStatus === c.status, false]);
+    if (c.status >= 2) checks.push(["Current record matches the chain", !!last && c.snapshotHash.toLowerCase() === "0x" + last.data.snapshot_hash && d.integrity.record_ok, false]);
+    if (c.status === 2) checks.push(["Certificate hash matches the chain", !!d.certificate && c.certHash.toLowerCase() === "0x" + d.certificate.cert_hash && d.certificate.signature_valid, false]);
+  }
+  const bad = checks.some((x) => !x[2] && !x[1]);
+  const tx = (h) => (h ? `<a href="${esc(cfg.explorer)}/tx/${esc(h)}" target="_blank" rel="noopener">view transaction</a>` : "");
+  const addr = (a) => `<a href="${esc(cfg.explorer)}/address/${esc(a)}" target="_blank" rel="noopener"><code>${esc(a)}</code></a>`;
+  const when = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+  const link = (cid) => `<a href="${esc(cfg.ipfsGateway)}${esc(cid)}" target="_blank" rel="noopener"><code>${esc(cid)}</code></a>`;
+  el.innerHTML = `<h3>On-chain proof</h3>
+    <div class="verdict ${bad ? "no" : "yes"}">${bad ? "MISMATCH WITH THE BLOCKCHAIN" : "ON-CHAIN: " + esc(statusName.toUpperCase())}</div>
+    <ul class="chks">${checks.map((x) => check(esc(x[0]), x[1], x[2])).join("")}</ul>
+    <dl class="kv">
+      <dt>Farmer wallet</dt><dd>${addr(c.farmer)}<br><span class="muted">${esc(c.names[c.farmer] || "")} &middot; ${esc(when(c.registeredAt))} ${tx(t.register)}</span></dd>
+      ${c.status >= 2 ? `<dt>Lab wallet</dt><dd>${addr(c.lab)}<br><span class="muted">${esc(c.names[c.lab] || "")} &middot; ${esc(when(c.decidedAt))} ${tx(t.decide)}</span></dd>` : ""}
+      ${c.status === 2 ? `<dt>Certificate hash</dt><dd><code>${esc(c.certHash)}</code></dd>` : ""}
+      ${ip.certificate ? `<dt>Certificate on IPFS</dt><dd>${link(ip.certificate)}</dd>` : ""}
+      ${ip.photo ? `<dt>Photo on IPFS</dt><dd>${link(ip.photo)}</dd>` : ""}
+    </dl>
+    <p class="muted" style="margin-bottom:0">Read directly from the public blockchain by your browser, not from this server. <a href="${esc(cfg.explorer)}/address/${esc(cfg.contract)}#readContract" target="_blank" rel="noopener">Check it on the block explorer</a>.</p>`;
+}
+
+async function loadChain(d) {
+  const el = $("chainCard");
+  if (!el) return;
+  const b = d.batch;
+  if (/-DEMO-\d+$/.test(b.id)) {
+    el.innerHTML = `<h3>On-chain proof</h3><p class="muted" style="margin:0">Sample batch: it is not anchored on the blockchain. Batches created live by a farmer and approved by a lab are.</p>`;
+    return;
+  }
+  try {
+    const cfg = await (await fetch("/api/config")).json();
+    if (!cfg.enabled || typeof ethers === "undefined") {
+      el.innerHTML = `<h3>On-chain proof</h3><p class="muted" style="margin:0">Blockchain mode is not enabled on this server.</p>`;
+      return;
+    }
+    const [c, extra] = await Promise.all([
+      readChain(cfg, b.id),
+      fetch("/api/public/onchain/" + encodeURIComponent(b.id)).then((r) => r.json()).catch(() => ({})),
+    ]);
+    paintChain(el, cfg, d, c, extra);
+  } catch (e) {
+    el.innerHTML = `<h3>On-chain proof</h3><p class="err" style="margin:0">Could not read the public blockchain right now. You can still check it on the block explorer.</p>`;
+  }
+}
+
+async function chainOnly() {
+  try {
+    if (typeof ethers === "undefined") return false;
+    const cfg = await (await fetch("/api/config")).json();
+    if (!cfg.enabled) return false;
+    const c = await readChain(cfg, id);
+    if (c.status === 0) return false;
+    $("out").innerHTML = `<main class="wrap"><div class="card" style="margin-top:24px"><h2>Batch ${esc(id)}</h2>
+      <p class="muted">This server has no copy of this batch, but the public blockchain does. Showing the on-chain facts only.</p>
+      <div id="chainCard"></div></div></main>`;
+    paintChain($("chainCard"), cfg, null, c, {});
+    return true;
+  } catch { return false; }
 }
 </script>
 </body>

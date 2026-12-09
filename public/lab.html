@@ -14,6 +14,7 @@
     <h2 id="hello">Welcome</h2>
   </div>
   <div class="stats" id="stats"></div>
+  <div id="walletCard"></div>
 
   <div class="lab-grid">
     <div class="card">
@@ -30,6 +31,8 @@
   </div>
 </main>
 <script src="app.js"></script>
+<script src="/vendor/ethers/ethers.umd.min.js"></script>
+<script src="wallet.js"></script>
 <script>
 const user = guard("laboratory");
 if (user) $("hello").textContent = "Welcome, " + user.name;
@@ -109,7 +112,7 @@ function openBatch(id, keepScroll) {
     ${locked
       ? `<div class="check ${b.status === "certified" ? "good" : "bad"}"><b>${b.status === "certified" ? "Approved" : "Rejected"} by the laboratory</b><br>${esc(b.lab_remark)}</div>
          <p><a class="btn primary" href="verify.html?id=${enc}" target="_blank">Open public page</a></p>
-         ${qrBlock(b.id, 130)}`
+         ${qrBlock(b.id, 130)}<p>${chainBadge(b, "decide")}</p>`
       : `<button class="btn ghost" type="button" onclick="saveEdits()">Save edits</button>
          <p class="hint">Every edit is recorded on the ledger; the original values stay in the history.</p>
          <label for="remark">Remark (required)</label>
@@ -141,19 +144,24 @@ async function saveEdits() {
 async function decide(decision) {
   const remark = $("remark").value.trim();
   if (remark.length < 3) return say("Please write a remark first.", "err");
+  const id = selected.id;
   try {
-    await api(`/api/lab/batches/${encodeURIComponent(selected.id)}`, { method: "PUT", body: formBody() });
-    await api(`/api/lab/batches/${encodeURIComponent(selected.id)}/decision`, {
+    await api(`/api/lab/batches/${encodeURIComponent(id)}`, { method: "PUT", body: formBody() });
+    await api(`/api/lab/batches/${encodeURIComponent(id)}/decision`, {
       method: "POST", body: JSON.stringify({ decision, remark }),
     });
-    await load(selected.id);
-    say(decision === "approve"
-      ? "Approved. Demo certificate signed and recorded on the ledger."
-      : "Rejected. Recorded on the ledger as altered / bad.", "ok");
+    say("Decision saved. Signing with your lab wallet and anchoring on the blockchain (about 20 seconds)...", "muted");
+    const r = await anchorBatch(id);
+    await load(id);
+    const m = $("msg");
+    if (m) {
+      m.className = "";
+      m.innerHTML = `<p class="ok">${decision === "approve" ? "Approved. Demo certificate signed and recorded on the ledger." : "Rejected. Recorded on the ledger as altered / bad."}</p>` + chainLine(r);
+    }
   } catch (e) { say(e.message, "err"); }
 }
 
-if (user) load();
+if (user) { load(); initWallet("walletCard").then(() => load()); }
 </script>
 </body>
 </html>

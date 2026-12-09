@@ -14,6 +14,7 @@
     <h2 id="hello">Namaste</h2>
   </div>
   <div class="stats" id="stats"></div>
+  <div id="walletCard"></div>
 
   <div class="tabs">
     <button class="tab active" id="tabNew" onclick="showTab('new')">Register harvest</button>
@@ -92,6 +93,8 @@
 
 <script src="app.js"></script>
 <script src="plants.js"></script>
+<script src="/vendor/ethers/ethers.umd.min.js"></script>
+<script src="wallet.js"></script>
 <script>
 const user = guard("farmer");
 if (user) $("hello").textContent = "Namaste, " + user.name;
@@ -278,6 +281,9 @@ async function submitBatch() {
       lat: $("lat").value, lng: $("lng").value, description: $("desc").value, image: photoDataUrl,
     })});
     lastCreated = j;
+    $("msg").className = "muted";
+    $("msg").textContent = "Batch saved. Signing with your wallet and anchoring on the blockchain (about 20 seconds)...";
+    lastCreated.chain = await anchorBatch(j.id);
     ["name", "botanical", "qty", "cdate", "sdate", "desc"].forEach((k) => ($(k).value = ""));
     botAuto = false;
     $("botHint").textContent = 'Pick a plant from the list to fill this automatically, or choose "Other".';
@@ -311,6 +317,7 @@ async function loadList() {
     $("created").innerHTML = lastCreated
       ? `<div class="card success"><h3>Batch created and sent to the laboratory</h3>
          <p>Photo check: <b>${esc(lastCreated.image_verdict)}</b>. Put this QR on your product; anyone can scan it to see the journey.</p>
+         ${chainLine(lastCreated.chain)}
          ${qrBlock(lastCreated.id, 160)}</div>` : "";
     $("list").innerHTML = rows.map((b) => `<div class="bcard"><div style="flex:1;min-width:240px">
         <b style="font-size:17px">${esc(b.name)}</b> ${badge(b.status)}<br>
@@ -320,14 +327,14 @@ async function loadList() {
         ${esc(b.location || "")}</span><br>
         Photo check: ${verdictBadge(b.image_verdict)}
         ${b.lab_remark ? `<br><b>Lab remark:</b> ${esc(b.lab_remark)}` : ""}<br>
-        <a href="verify.html?id=${encodeURIComponent(b.id)}" target="_blank">Open public page</a></div>
+        <a href="verify.html?id=${encodeURIComponent(b.id)}" target="_blank">Open public page</a><div>${chainBadge(b, "register")}</div></div>
         ${qrBlock(b.id, 110)}</div>`).join("") || `<div class="empty">No batches yet. Register your first harvest.</div>`;
   } catch (e) {
     if (e.status === 401) return logout();
     $("list").textContent = e.message;
   }
 }
-if (user) loadList();
+if (user) { loadList(); initWallet("walletCard").then(() => loadList()); }
 </script>
 </body>
 </html>

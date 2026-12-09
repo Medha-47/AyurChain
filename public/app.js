@@ -70,7 +70,7 @@ function renderHeader() {
   const loggedIn = u && localStorage.getItem("token");
   el.innerHTML = `<div class="wrap top-in">
     <a class="brand" href="index.html">${LOGO}<span>Ayur<b>Chain</b></span></a>
-    <nav class="nav"><a class="navlink" href="explorer.html">Ledger</a>
+    <nav class="nav"><a class="navlink" href="explorer.html">Ledger</a><a class="navlink" href="developers.html">Open API</a>
     ${loggedIn
       ? `<a class="navlink" href="${DASH[u.role] || "index.html"}">Dashboard</a>
          <span class="chip">${esc(u.name)} · ${esc(ROLE_LABEL[u.role] || u.role)}</span>

@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import bcrypt from "bcryptjs";
 import QRCode from "qrcode";
@@ -6,22 +7,27 @@ import { fileURLToPath } from "url";
 import { db, audit } from "./src/db.js";
 import { findBadBlocks } from "./src/chain.js";
 import { signToken, requireRoles } from "./src/auth.js";
-import { createBatch, editBatch, decideBatch, publicView } from "./src/batches.js";
+import { createBatch, editBatch, decideBatch, publicView, snapshotHash } from "./src/batches.js";
 import { processImage } from "./src/imagecheck.js";
 import { seedIfEmpty } from "./src/seed.js";
+import * as chain from "./src/onchain.js";
+import { ABI } from "./src/abi.js";
+import { pinBytes, ipfsEnabled, GATEWAY } from "./src/ipfs.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.set("trust proxy", true);
 app.use(express.json({ limit: "6mb" }));
 app.use(express.static(path.join(__dirname, "public")));
-// QR scanner library (served from our own server, no CDN needed)
 app.use("/vendor/jsqr", express.static(path.join(__dirname, "node_modules", "jsqr", "dist")));
+app.use("/vendor/ethers", express.static(path.join(__dirname, "node_modules", "ethers", "dist")));
 
 seedIfEmpty();
 
 const str = (v) => (v === null || v === undefined || String(v).trim() === "" ? null : String(v).trim().slice(0, 500));
 const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const isSample = (id) => /-DEMO-\d+$/.test(String(id));
+const ZERO32 = "0x" + "0".repeat(64);
 
 function readImage(dataUrl) {
   const s = String(dataUrl || "");
@@ -81,7 +87,9 @@ app.post("/api/batches", requireRoles("farmer"), async (req, res) => {
 
 const COLS = `b.id,b.name,b.botanical_name,b.description,b.quantity,b.unit,b.location,b.lat,b.lng,
   b.collected_on,b.sell_on,b.status,b.image_hash,b.image_verdict,b.image_reason,b.image_metrics,
-  b.lab_remark,b.created_at,b.updated_at,u.name AS farmer_name`;
+  b.lab_remark,b.created_at,b.updated_at,u.name AS farmer_name,
+  (SELECT tx_hash FROM chain_txs WHERE batch_id=b.id AND kind='register') AS reg_tx,
+  (SELECT tx_hash FROM chain_txs WHERE batch_id=b.id AND kind='decide') AS decide_tx`;
 
 app.get("/api/batches", requireRoles("farmer", "laboratory"), (req, res) => {
   const rows = req.user.role === "farmer"
@@ -121,6 +129,109 @@ app.post("/api/lab/batches/:id/decision", requireRoles("laboratory"), (req, res)
   }
 });
 
+/* ---------- Blockchain (wallets + relayed signed messages) ---------- */
+const noChain = (res) => res.status(503).json({ error: "Blockchain mode is not configured on this server" });
+
+app.get("/api/config", (req, res) => {
+  res.json({
+    enabled: chain.chainEnabled,
+    chainId: chain.CHAIN_ID,
+    rpc: chain.RPC_URL,
+    explorer: chain.EXPLORER,
+    contract: chain.CONTRACT_ADDRESS,
+    abi: ABI,
+    ipfs: ipfsEnabled,
+    ipfsGateway: GATEWAY,
+    domain: { name: "AyurChain", version: "1", chainId: chain.CHAIN_ID, verifyingContract: chain.CONTRACT_ADDRESS },
+  });
+});
+
+app.get("/api/wallet/me", requireRoles("farmer", "laboratory"), (req, res) => {
+  res.json(chain.getWallet(req.user.id));
+});
+
+app.post("/api/wallet/link", requireRoles("farmer", "laboratory"), async (req, res) => {
+  try {
+    if (!chain.chainEnabled) return noChain(res);
+    if (!chain.canRelay(req.user.id)) return res.status(429).json({ error: "Too many on-chain requests. Try again later." });
+    const role = req.user.role === "farmer" ? "farmer" : "lab";
+    const name = role === "farmer" ? `Farmer ${req.user.name}` : `Demo Lab - ${req.user.name}`;
+    res.json(await chain.setWalletRole(req.user.id, String((req.body || {}).address || ""), role, name));
+  } catch (e) {
+    res.status(400).json({ error: chain.friendlyError(e) });
+  }
+});
+
+const collectedHash = (id) => {
+  const ev = db.prepare("SELECT payload FROM events WHERE batch_id=? AND type='COLLECTED' ORDER BY id LIMIT 1").get(id);
+  return ev ? JSON.parse(ev.payload).snapshot_hash : null;
+};
+
+app.get("/api/chain/prepare/:id", requireRoles("farmer", "laboratory"), (req, res) => {
+  try {
+    if (!chain.chainEnabled) return noChain(res);
+    const id = req.params.id;
+    if (isSample(id)) return res.status(400).json({ error: "Sample batches are not anchored on-chain" });
+    const row = db.prepare("SELECT * FROM batches WHERE id=?").get(id);
+    if (!row) return res.status(404).json({ error: "Batch not found" });
+    const key = chain.batchKey(id);
+    if (req.user.role === "farmer") {
+      if (row.owner_id !== req.user.id) return res.status(403).json({ error: "This is not your batch" });
+      return res.json({ kind: "register", batchKey: key, dataHash: "0x" + collectedHash(id) });
+    }
+    if (row.status === "submitted") return res.status(400).json({ error: "Approve or reject the batch first" });
+    const approved = row.status === "certified";
+    const cert = db.prepare("SELECT cert_hash FROM certificates WHERE batch_id=?").get(id);
+    res.json({
+      kind: "decide", batchKey: key, approved,
+      certHash: approved && cert ? "0x" + cert.cert_hash : ZERO32,
+      snapshotHash: "0x" + snapshotHash(row),
+    });
+  } catch (e) {
+    res.status(400).json({ error: chain.friendlyError(e) });
+  }
+});
+
+const SIG_RE = /^0x[0-9a-fA-F]{130}$/;
+
+app.post("/api/chain/register", requireRoles("farmer"), async (req, res) => {
+  try {
+    if (!chain.chainEnabled) return noChain(res);
+    if (!chain.canRelay(req.user.id)) return res.status(429).json({ error: "Too many on-chain requests. Try again later." });
+    const { batchId, signature } = req.body || {};
+    const row = db.prepare("SELECT * FROM batches WHERE id=?").get(String(batchId || ""));
+    if (!row || row.owner_id !== req.user.id) return res.status(404).json({ error: "Batch not found" });
+    if (isSample(row.id)) return res.status(400).json({ error: "Sample batches are not anchored on-chain" });
+    if (!SIG_RE.test(String(signature || ""))) return res.status(400).json({ error: "Bad signature" });
+    const r = await chain.relayRegister(row.id, collectedHash(row.id), signature);
+    if (row.image) pinBytes(`${row.id}.jpg`, row.image, "image/jpeg").then((cid) => cid && chain.saveCid(row.id, "photo", cid));
+    res.json(r);
+  } catch (e) {
+    res.status(400).json({ error: chain.friendlyError(e) });
+  }
+});
+
+app.post("/api/chain/decide", requireRoles("laboratory"), async (req, res) => {
+  try {
+    if (!chain.chainEnabled) return noChain(res);
+    if (!chain.canRelay(req.user.id)) return res.status(429).json({ error: "Too many on-chain requests. Try again later." });
+    const { batchId, signature } = req.body || {};
+    const row = db.prepare("SELECT * FROM batches WHERE id=?").get(String(batchId || ""));
+    if (!row) return res.status(404).json({ error: "Batch not found" });
+    if (isSample(row.id)) return res.status(400).json({ error: "Sample batches are not anchored on-chain" });
+    if (row.status === "submitted") return res.status(400).json({ error: "Approve or reject the batch first" });
+    if (!SIG_RE.test(String(signature || ""))) return res.status(400).json({ error: "Bad signature" });
+    const approved = row.status === "certified";
+    const cert = db.prepare("SELECT cert_hash, cert_json FROM certificates WHERE batch_id=?").get(row.id);
+    const r = await chain.relayDecide(row.id, approved, cert ? cert.cert_hash : "", snapshotHash(row), signature);
+    if (cert) pinBytes(`CERT-${row.id}.json`, Buffer.from(cert.cert_json, "utf8"), "application/json")
+      .then((cid) => cid && chain.saveCid(row.id, "certificate", cid));
+    res.json(r);
+  } catch (e) {
+    res.status(400).json({ error: chain.friendlyError(e) });
+  }
+});
+
 /* ---------- Public (no login) ---------- */
 app.get("/api/public/batches", (req, res) => {
   res.json(db.prepare(
@@ -138,6 +249,10 @@ app.get("/api/public/batch/:id/image", (req, res) => {
   const r = db.prepare("SELECT image FROM batches WHERE id=?").get(req.params.id);
   if (!r || !r.image) return res.status(404).end();
   res.type("jpeg").send(r.image);
+});
+
+app.get("/api/public/onchain/:id", (req, res) => {
+  res.json({ batchKey: chain.batchKey(req.params.id), txs: chain.getTxs(req.params.id), ipfs: chain.getCids(req.params.id) });
 });
 
 app.get("/api/public/chain", (req, res) => {
@@ -163,4 +278,10 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`AyurChain running on http://localhost:${PORT}`));
+app.listen(PORT, () => {
+  console.log(`AyurChain running on http://localhost:${PORT}`);
+  console.log(chain.chainEnabled
+    ? `Blockchain mode: ON (chain ${chain.CHAIN_ID}, contract ${chain.CONTRACT_ADDRESS})`
+    : "Blockchain mode: OFF (set CONTRACT_ADDRESS and RELAYER_PRIVATE_KEY in .env)");
+  console.log(ipfsEnabled ? "IPFS pinning: ON" : "IPFS pinning: OFF (optional: set PINATA_JWT)");
+});

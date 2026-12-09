@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AyurChain - Open API</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top" id="topbar"></header>
+<main class="wrap">
+  <div class="page-head"><p class="eyebrow dark">Public good</p><h2>Open API and data format</h2>
+    <p class="muted">AyurChain is free and open source (MIT). Anyone can read batch records, verify them against the public blockchain, and build on them: manufacturers, retailers, regulators or consumer apps. No account or key needed.</p></div>
+
+  <div class="card"><h3>Smart contract</h3>
+    <p id="contractInfo" class="muted">Loading...</p>
+    <p class="muted" style="margin-bottom:0">The ABI is published in the repository at <code>docs/AyurChainRegistry.abi.json</code> and at <code>/api/config</code>.</p>
+  </div>
+
+  <div class="card"><h3>Verify a batch yourself</h3>
+    <p>The contract stores batches under <code>keccak256(batch id)</code>. Type a batch ID to compute its key, then call <code>getBatch</code> in the block explorer's Read Contract tab.</p>
+    <input id="bid" placeholder="e.g. AYR-NEE-20261210-4821" spellcheck="false">
+    <p id="bkey" class="muted"></p>
+  </div>
+
+  <div class="card"><h3>Public read API</h3>
+    <table>
+      <tr><th>Endpoint</th><th>Returns</th></tr>
+      <tr><td><code>GET /api/public/batches</code></td><td>Latest batches (id, name, status)</td></tr>
+      <tr><td><code>GET /api/public/batch/:id</code></td><td>Full record, timeline, certificate, integrity checks</td></tr>
+      <tr><td><code>GET /api/public/batch/:id/image</code></td><td>Product photo (JPEG)</td></tr>
+      <tr><td><code>GET /api/public/onchain/:id</code></td><td>Batch key, transaction hashes, IPFS CIDs</td></tr>
+      <tr><td><code>GET /api/public/chain</code></td><td>Server hash-chain blocks</td></tr>
+      <tr><td><code>GET /api/config</code></td><td>Chain id, RPC, contract address, ABI</td></tr>
+      <tr><td><code>GET /api/qr/:id</code></td><td>QR code PNG for a batch</td></tr>
+    </table>
+    <pre style="overflow:auto;background:#f4efe0;padding:12px;border-radius:10px;font-size:12.5px">curl https://YOUR-SITE/api/public/batch/AYR-ASH-DEMO-0001</pre>
+  </div>
+
+  <div class="card"><h3>Open data format</h3>
+    <p class="muted" style="margin-top:0">Full specification: <code>docs/OPEN_DATA_FORMAT.md</code> in the repository.</p>
+    <pre style="overflow:auto;background:#f4efe0;padding:12px;border-radius:10px;font-size:12.5px">{
+  "batch_id": "AYR-NEE-20261210-4821",
+  "name": "Neem",
+  "botanical_name": "Azadirachta indica",
+  "quantity": 50, "unit": "kg",
+  "location": "Hyderabad, Telangana", "lat": 17.385, "lng": 78.4867,
+  "collected_on": "2026-12-10", "sell_on": "2026-12-20",
+  "image_hash": "sha256 of the JPEG",
+  "status": "submitted | certified | rejected",
+  "events": ["COLLECTED", "EDITED_BY_LAB", "LAB_APPROVED", "LAB_REJECTED"]
+}</pre>
+  </div>
+</main>
+<script src="app.js"></script>
+<script src="/vendor/ethers/ethers.umd.min.js"></script>
+<script>
+fetch("/api/config").then((r) => r.json()).then((c) => {
+  $("contractInfo").innerHTML = c.enabled
+    ? `Chain ID ${esc(c.chainId)} &middot; <a href="${esc(c.explorer)}/address/${esc(c.contract)}" target="_blank" rel="noopener"><code>${esc(c.contract)}</code></a>`
+    : "Blockchain mode is not enabled on this server.";
+});
+$("bid").addEventListener("input", () => {
+  const v = $("bid").value.trim();
+  $("bkey").innerHTML = v ? "Batch key: <code>" + esc(ethers.id(v)) + "</code>" : "";
+});
+</script>
+</body>
+</html>
