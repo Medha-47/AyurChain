@@ -2,7 +2,6 @@ import { db, audit } from "./db.js";
 import { addEvent, sha256, signHex, verifyHex, findBadBlocks } from "./chain.js";
 
 export const LAB_NAME = "Demo Lab";
-export const LAB_SIGNER = "demo";
 
 const SNAP_FIELDS = [
   "name", "botanical_name", "description", "quantity", "unit", "location",
@@ -82,6 +81,7 @@ export const decideBatch = db.transaction((id, userId, decision, remark) => {
   if (!row) throw new Error("Batch not found");
   if (row.status !== "submitted") throw new Error("This batch already has a final decision");
   const approve = decision === "approve";
+  const officer = (db.prepare("SELECT name FROM users WHERE id=?").get(userId) || {}).name || "Lab officer";
 
   db.prepare("UPDATE batches SET status=?, lab_remark=?, updated_at=datetime('now') WHERE id=?")
     .run(approve ? "certified" : "rejected", remark, id);
@@ -101,7 +101,8 @@ export const decideBatch = db.transaction((id, userId, decision, remark) => {
       result: "PASS",
       remark,
       lab_name: LAB_NAME,
-      signed_by: LAB_SIGNER,
+      approved_by: officer,
+      signed_by: officer,
       issued_at: new Date().toISOString(),
       record_snapshot_hash: snap,
       notice: "DEMO certificate for prototype purposes. Not issued by an accredited laboratory.",
@@ -112,11 +113,11 @@ export const decideBatch = db.transaction((id, userId, decision, remark) => {
     db.prepare("INSERT INTO certificates(batch_id,cert_json,cert_hash,signature,issued_at) VALUES(?,?,?,?,?)")
       .run(id, cert_json, cert_hash, signature, cert.issued_at);
     addEvent(id, "LAB_APPROVED", {
-      lab_name: LAB_NAME, remark, certificate_id: cert.certificate_id,
+      lab_name: LAB_NAME, officer, remark, certificate_id: cert.certificate_id,
       certificate_hash: cert_hash, snapshot_hash: snap,
     }, userId);
   } else {
-    addEvent(id, "LAB_REJECTED", { lab_name: LAB_NAME, remark, snapshot_hash: snap }, userId);
+    addEvent(id, "LAB_REJECTED", { lab_name: LAB_NAME, officer, remark, snapshot_hash: snap }, userId);
   }
   audit(userId, approve ? "batch_approved" : "batch_rejected", id);
   return { status: after.status };

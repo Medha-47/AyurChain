@@ -7,92 +7,117 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <h1>Ayur<span>Chain</span> - Demo Lab</h1>
-  <nav><span id="who"></span><button class="link" onclick="logout('lab-login.html')">Logout</button></nav>
-</header>
-<main>
-  <div class="card">
-    <h2>Batches from farmers</h2>
-    <label>Show</label>
-    <select id="filter" onchange="renderList()">
-      <option value="submitted">Pending review</option>
-      <option value="all">All batches</option>
-      <option value="certified">Certified</option>
-      <option value="rejected">Rejected</option>
-    </select>
-    <div id="list" style="margin-top:10px">Loading...</div>
+<header class="top" id="topbar"></header>
+<main class="wrap">
+  <div class="page-head">
+    <p class="eyebrow dark">Demo Lab · laboratory dashboard</p>
+    <h2 id="hello">Welcome</h2>
   </div>
-  <div id="detail"></div>
+  <div class="stats" id="stats"></div>
+
+  <div class="lab-grid">
+    <div class="card">
+      <h3>Batches from farmers</h3>
+      <div class="tabs" id="filters">
+        <button class="tab active" data-f="submitted" onclick="setFilter('submitted')">Pending</button>
+        <button class="tab" data-f="certified" onclick="setFilter('certified')">Certified</button>
+        <button class="tab" data-f="rejected" onclick="setFilter('rejected')">Rejected</button>
+        <button class="tab" data-f="all" onclick="setFilter('all')">All</button>
+      </div>
+      <div id="list">Loading...</div>
+    </div>
+    <div id="detail"><div class="card empty">Select a batch on the left to review it.</div></div>
+  </div>
 </main>
 <script src="app.js"></script>
 <script>
-const user = guard("laboratory", "lab-login.html");
-if (user) $("who").textContent = user.name;
-let batches = [];
-let selected = null;
+const user = guard("laboratory");
+if (user) $("hello").textContent = "Welcome, " + user.name;
+let batches = [], selected = null, filter = "submitted";
 
 async function load(openId) {
   try {
     batches = await api("/api/batches");
+    const c = (s) => batches.filter((b) => b.status === s).length;
+    $("stats").innerHTML =
+      `<div class="stat"><b>${c("submitted")}</b><span>Pending review</span></div>
+       <div class="stat"><b>${c("certified")}</b><span>Certified</span></div>
+       <div class="stat"><b>${c("rejected")}</b><span>Rejected</span></div>
+       <div class="stat"><b>${batches.length}</b><span>All batches</span></div>`;
     renderList();
-    if (openId) openBatch(openId);
+    if (openId) openBatch(openId, true);
   } catch (e) {
-    if (e.status === 401) return logout("lab-login.html");
+    if (e.status === 401) return logout();
     $("list").textContent = e.message;
   }
 }
 
+function setFilter(f) {
+  filter = f;
+  document.querySelectorAll("#filters .tab").forEach((b) => b.classList.toggle("active", b.dataset.f === f));
+  renderList();
+}
+
 function renderList() {
-  const f = $("filter").value;
-  const rows = batches.filter((b) => f === "all" || b.status === f);
+  const rows = batches.filter((b) => filter === "all" || b.status === filter);
   $("list").innerHTML = rows.map((b) =>
-    `<div class="row"><div><b>${esc(b.name)}</b> ${badge(b.status)}<br>
-      <span class="muted">${esc(b.id)} - ${esc(b.quantity)} ${esc(b.unit)} - farmer ${esc(b.farmer_name)} - photo check ${esc(b.image_verdict)}</span></div>
-      <button type="button" onclick="openBatch('${esc(b.id)}')">Review</button></div>`
-  ).join("") || "Nothing here.";
+    `<button type="button" class="item ${selected && selected.id === b.id ? "sel" : ""}" onclick="openBatch('${esc(b.id)}')">
+      <b>${esc(b.name)}</b> ${badge(b.status)}<br>
+      <span class="muted">${esc(b.id)}<br>${esc(b.quantity)} ${esc(b.unit)} · farmer ${esc(b.farmer_name)} · photo ${esc(b.image_verdict)}</span></button>`
+  ).join("") || `<div class="empty">Nothing in this view.</div>`;
 }
 
 function field(id, label, value, type = "text") {
-  return `<div><label>${label}</label><input id="${id}" type="${type}" value="${esc(value)}" ${selected.status !== "submitted" ? "disabled" : ""}></div>`;
+  const dis = selected.status !== "submitted" ? "disabled" : "";
+  return `<div><label for="${id}">${label}</label><input id="${id}" type="${type}" ${type === "number" ? 'step="any"' : ""} value="${esc(value)}" ${dis}></div>`;
 }
 
-function openBatch(id) {
+function openBatch(id, keepScroll) {
   const b = batches.find((x) => x.id === id);
   if (!b) return;
   selected = b;
+  renderList();
   const locked = b.status !== "submitted";
   let m = {}; try { m = JSON.parse(b.image_metrics || "{}"); } catch {}
   const enc = encodeURIComponent(b.id);
   $("detail").innerHTML = `<div class="card" id="reviewCard">
-    <h2>Review ${esc(b.id)} ${badge(b.status)}</h2>
-    <div class="grid"><div>
-      ${b.image_hash ? `<img class="photo" src="/api/public/batch/${enc}/image" alt="Farmer photo">` : `<p class="muted">No photo (sample batch)</p>`}
-      <p>Photo check (demo): ${verdictBadge(b.image_verdict)}<br><span class="muted">${esc(b.image_reason)}</span><br>
-      <span class="muted">${m.brightness !== undefined ? `Brightness ${esc(m.brightness)}, sharpness ${esc(m.sharpness)}, plant-like colour ${esc(m.plant_colour_pct)}%` : ""}</span></p>
-      <p class="muted">Farmer: ${esc(b.farmer_name)}</p>
-    </div><div>
-      ${field("e_name", "Plant name", b.name)}
-      ${field("e_bot", "Botanical name", b.botanical_name)}
-      ${field("e_qty", "Quantity (kg)", b.quantity, "number")}
-      ${field("e_cdate", "Harvest date", b.collected_on, "date")}
-      ${field("e_sdate", "Selling date", b.sell_on, "date")}
-      ${field("e_loc", "Location", b.location)}
+    <h3>Review ${esc(b.name)} ${badge(b.status)}</h3>
+    <p class="muted" style="margin-top:0"><code>${esc(b.id)}</code> · farmer ${esc(b.farmer_name)}</p>
+    <div class="grid">
+      <div>
+        ${b.image_hash ? `<img class="photo" src="/api/public/batch/${enc}/image" alt="Farmer photo">` : `<div class="empty">No photo (sample batch)</div>`}
+        <div class="check ${{ Good: "good", Suspicious: "warn", Bad: "bad" }[b.image_verdict] || "warn"}">
+          <b>Photo check (demo): ${esc(b.image_verdict)}</b><br>${esc(b.image_reason)}
+          ${m.brightness !== undefined ? `<div class="hint">Brightness ${esc(m.brightness)} · sharpness ${esc(m.sharpness)} · plant-like colour ${esc(m.plant_colour_pct)}%</div>` : ""}
+        </div>
+      </div>
+      <div>
+        ${field("e_name", "Plant name", b.name)}
+        ${field("e_bot", "Scientific name", b.botanical_name)}
+        ${field("e_qty", "Quantity (kg)", b.quantity, "number")}
+        ${field("e_cdate", "Harvest date", b.collected_on, "date")}
+        ${field("e_sdate", "Selling date", b.sell_on, "date")}
+      </div>
+    </div>
+    <div class="grid3">
+      ${field("e_loc", "Place", b.location)}
       ${field("e_lat", "Latitude", b.lat)}
       ${field("e_lng", "Longitude", b.lng)}
-    </div></div>
-    <label>Product explanation</label>
+    </div>
+    <label for="e_desc">Product explanation</label>
     <textarea id="e_desc" ${locked ? "disabled" : ""}>${esc(b.description)}</textarea>
-    ${locked ? `<p><b>Lab remark:</b> ${esc(b.lab_remark)}</p>
-      <a class="btn" href="verify.html?id=${enc}" target="_blank">Open public page</a>`
-    : `<button class="alt" type="button" onclick="saveEdits()">Save edits</button>
-      <label>Remark (required for approve or reject)</label>
-      <textarea id="remark" placeholder="e.g. Moisture and appearance within range"></textarea>
-      <button class="good" type="button" onclick="decide('approve')">Approve (Good)</button>
-      <button class="danger" type="button" onclick="decide('reject')">Reject (Bad / altered)</button>`}
-    <div id="msg" style="margin-top:8px"></div>
-  </div>`;
-  $("reviewCard").scrollIntoView({ behavior: "smooth" });
+    ${locked
+      ? `<div class="check ${b.status === "certified" ? "good" : "bad"}"><b>${b.status === "certified" ? "Approved" : "Rejected"} by the laboratory</b><br>${esc(b.lab_remark)}</div>
+         <p><a class="btn primary" href="verify.html?id=${enc}" target="_blank">Open public page</a></p>
+         ${qrBlock(b.id, 130)}`
+      : `<button class="btn ghost" type="button" onclick="saveEdits()">Save edits</button>
+         <p class="hint">Every edit is recorded on the ledger; the original values stay in the history.</p>
+         <label for="remark">Remark (required)</label>
+         <textarea id="remark" placeholder="e.g. Moisture and appearance within range"></textarea>
+         <button class="btn good" type="button" onclick="decide('approve')">Approve (Good)</button>
+         <button class="btn danger" type="button" onclick="decide('reject')">Reject (Bad / altered)</button>`}
+    <div id="msg" style="margin-top:10px"></div></div>`;
+  if (!keepScroll && window.innerWidth < 900) $("detail").scrollIntoView({ behavior: "smooth" });
 }
 
 function formBody() {
@@ -103,29 +128,29 @@ function formBody() {
   });
 }
 
+function say(text, cls) { const m = $("msg"); if (m) { m.className = cls; m.textContent = text; } }
+
 async function saveEdits() {
   try {
     const r = await api(`/api/lab/batches/${encodeURIComponent(selected.id)}`, { method: "PUT", body: formBody() });
     await load(selected.id);
-    $("msg").className = "ok";
-    $("msg").textContent = r.changed ? `Saved. ${r.changed} field(s) changed and recorded on the ledger.` : "No changes to save.";
-  } catch (e) { $("msg").className = "err"; $("msg").textContent = e.message; }
+    say(r.changed ? `Saved. ${r.changed} field(s) changed and recorded on the ledger.` : "No changes to save.", "ok");
+  } catch (e) { say(e.message, "err"); }
 }
 
 async function decide(decision) {
   const remark = $("remark").value.trim();
-  if (remark.length < 3) { $("msg").className = "err"; $("msg").textContent = "Please write a remark first."; return; }
+  if (remark.length < 3) return say("Please write a remark first.", "err");
   try {
     await api(`/api/lab/batches/${encodeURIComponent(selected.id)}`, { method: "PUT", body: formBody() });
     await api(`/api/lab/batches/${encodeURIComponent(selected.id)}/decision`, {
       method: "POST", body: JSON.stringify({ decision, remark }),
     });
     await load(selected.id);
-    $("msg").className = "ok";
-    $("msg").textContent = decision === "approve"
+    say(decision === "approve"
       ? "Approved. Demo certificate signed and recorded on the ledger."
-      : "Rejected. Recorded on the ledger as altered/bad.";
-  } catch (e) { $("msg").className = "err"; $("msg").textContent = e.message; }
+      : "Rejected. Recorded on the ledger as altered / bad.", "ok");
+  } catch (e) { say(e.message, "err"); }
 }
 
 if (user) load();

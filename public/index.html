@@ -3,50 +3,141 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AyurChain</title>
+<title>AyurChain - Scan and verify your Ayurvedic product</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <h1>Ayur<span>Chain</span></h1>
-  <nav><a href="explorer.html">Ledger explorer</a></nav>
-</header>
-<main>
-  <div class="card">
-    <h2>Trace Ayurvedic products from farm to consumer</h2>
-    <p>Farmers register a harvest with a photo, an authorised laboratory reviews and certifies it, and every step is written to a signed, tamper-evident ledger. Consumers scan a QR code to see the full journey. No account needed.</p>
-    <p class="muted">Prototype with sample data. The laboratory here is a demo lab and its certificates are demo certificates. The ledger detects later changes to records; it cannot by itself prove a plant was collected where claimed.</p>
-  </div>
+<header class="top" id="topbar"></header>
 
-  <div class="grid">
-    <div class="card">
-      <h3>Farmer portal</h3>
-      <p>Register harvests, upload a photo, get a QR code.</p>
-      <a class="btn" href="farmer-login.html">Farmer login</a>
+<section class="hero" style="min-height:calc(100vh - 64px);display:flex;align-items:center">
+  <svg class="leafdeco" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 19c0-8.5 5.5-14 14-14 0 8.5-5.5 14-14 14z"/></svg>
+  <div class="wrap hero-grid" style="width:100%">
+    <div>
+      <p class="eyebrow">Farm to consumer traceability</p>
+      <h1>Scan. Verify. Know what you take.</h1>
+      <p class="lead">Point your camera at the QR code on an Ayurvedic product to see where the plant was harvested, who tested it, and whether its records are intact.</p>
+      <ul class="ticks"><li>No account needed</li><li>Laboratory certificate</li><li>Tamper-evident ledger</li></ul>
     </div>
-    <div class="card">
-      <h3>Laboratory / processing unit</h3>
-      <p>Review batches, edit details, approve or reject, issue a certificate.</p>
-      <a class="btn" href="lab-login.html">Laboratory login</a>
-    </div>
-  </div>
 
-  <div class="card">
-    <h3>Verify a product</h3>
-    <p class="muted">Consumers normally scan the QR code. You can also type a batch ID.</p>
-    <input id="bid" placeholder="e.g. AYR-ASH-DEMO-0001">
-    <button onclick="if($('bid').value.trim())location.href='verify.html?id='+encodeURIComponent($('bid').value.trim())">Verify</button>
-    <h4 style="margin-top:18px">Sample batches</h4>
-    <div id="samples">Loading...</div>
+    <div class="scan-card">
+      <div class="scanner" id="scanner">
+        <video id="video" playsinline muted></video>
+        <div class="frame"></div><div class="scanline"></div>
+        <div class="idle" id="idle">
+          <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 12h8"/></svg>
+          <span>Tap <b>Start scanning</b> and point the camera at the product QR</span>
+        </div>
+      </div>
+      <div class="scan-actions">
+        <button class="btn primary" id="scanBtn" type="button">Start scanning</button>
+        <button class="btn ghost" type="button" onclick="$('qrFile').click()">Upload QR image</button>
+      </div>
+      <input id="qrFile" type="file" accept="image/*" hidden>
+      <div class="or">or type the code printed under the QR</div>
+      <form id="codeForm" class="codeform">
+        <input id="code" placeholder="AYR-ASH-DEMO-0001" autocomplete="off" spellcheck="false" aria-label="Batch code">
+        <button class="btn gold" type="submit">Verify</button>
+      </form>
+      <p id="scanMsg" class="muted" style="margin:10px 2px 0;min-height:20px"></p>
+    </div>
   </div>
-</main>
+</section>
+
 <script src="app.js"></script>
+<script src="/vendor/jsqr/jsQR.js"></script>
 <script>
-fetch("/api/public/batches").then(r => r.json()).then(rows => {
-  $("samples").innerHTML = rows.map(b =>
-    `<div class="row"><span><a href="verify.html?id=${encodeURIComponent(b.id)}">${esc(b.id)}</a> - ${esc(b.name)}</span>${badge(b.status)}</div>`
-  ).join("") || "No batches yet.";
-}).catch(() => { $("samples").textContent = "Could not load batches."; });
+const video = $("video"), scanner = $("scanner"), msg = $("scanMsg");
+const work = document.createElement("canvas");
+const wctx = work.getContext("2d", { willReadFrequently: true });
+let stream = null, scanning = false;
+
+function setMsg(t, cls) { msg.textContent = t; msg.className = cls || "muted"; msg.style.margin = "10px 2px 0"; }
+function go(id) { location.href = "verify.html?id=" + encodeURIComponent(id); }
+
+function idFromText(text) {
+  text = String(text || "").trim();
+  try { const u = new URL(text); return u.searchParams.get("id") || null; } catch {}
+  return /^[A-Za-z0-9-]{3,60}$/.test(text) ? text : null;
+}
+
+function onResult(text) {
+  const id = idFromText(text);
+  if (!id) { setMsg("That is not an AyurChain code.", "err"); return false; }
+  stopScan();
+  setMsg("Found " + id + " - opening...", "ok");
+  go(id);
+  return true;
+}
+
+async function startScan() {
+  if (typeof jsQR !== "function") return setMsg("Scanner library did not load. Type the code instead.", "err");
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return setMsg("Camera is not available here (it needs https or localhost). Upload a QR image or type the code.", "err");
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+  } catch (e) {
+    return setMsg("Camera permission was blocked. Allow it in the browser, or upload a QR image / type the code.", "err");
+  }
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  scanner.classList.add("live");
+  $("scanBtn").textContent = "Stop scanning";
+  setMsg("Looking for a QR code...");
+  scanning = true;
+  requestAnimationFrame(tick);
+}
+
+function stopScan() {
+  scanning = false;
+  if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  video.srcObject = null;
+  scanner.classList.remove("live");
+  $("scanBtn").textContent = "Start scanning";
+}
+
+function tick() {
+  if (!scanning) return;
+  if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth) {
+    const s = Math.min(1, 640 / video.videoWidth);
+    const w = Math.round(video.videoWidth * s), h = Math.round(video.videoHeight * s);
+    work.width = w; work.height = h;
+    wctx.drawImage(video, 0, 0, w, h);
+    const d = wctx.getImageData(0, 0, w, h);
+    const code = jsQR(d.data, w, h, { inversionAttempts: "dontInvert" });
+    if (code && code.data && onResult(code.data)) return;
+  }
+  requestAnimationFrame(tick);
+}
+
+$("scanBtn").onclick = () => (scanning ? (stopScan(), setMsg("")) : startScan());
+
+$("qrFile").addEventListener("change", () => {
+  const f = $("qrFile").files[0];
+  $("qrFile").value = "";
+  if (!f || typeof jsQR !== "function") return;
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.onload = () => {
+    const s = Math.min(1, 1200 / Math.max(img.width, img.height));
+    work.width = Math.round(img.width * s); work.height = Math.round(img.height * s);
+    wctx.drawImage(img, 0, 0, work.width, work.height);
+    URL.revokeObjectURL(url);
+    const d = wctx.getImageData(0, 0, work.width, work.height);
+    const code = jsQR(d.data, work.width, work.height);
+    if (code && code.data) onResult(code.data); else setMsg("No QR code found in that image.", "err");
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); setMsg("Could not read that image.", "err"); };
+  img.src = url;
+});
+
+$("codeForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = $("code").value.trim();
+  if (!v) return setMsg("Please enter a code.", "err");
+  onResult(v);
+});
+
+window.addEventListener("pagehide", stopScan);
 </script>
 </body>
 </html>

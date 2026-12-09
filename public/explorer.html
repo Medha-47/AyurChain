@@ -3,33 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AyurChain Ledger Explorer</title>
-<style>
-body{margin:0;font-family:Georgia,serif;background:#faf6ea;color:#2b2b2b}
-header{background:#1f3d2b;color:#faf6ea;padding:16px 24px}
-main{max-width:900px;margin:24px auto;padding:0 16px}
-table{width:100%;border-collapse:collapse;background:#fff}
-td,th{border:1px solid #e3dcc6;padding:6px;font-size:13px;text-align:left;word-break:break-all}
-.ok{color:#1f6b3a}.bad{color:#a33;font-weight:bold}
-</style>
+<title>AyurChain - Ledger explorer</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><h2 style="margin:0">AyurChain Ledger Explorer</h2></header>
-<main>
-  <p id="status">Loading...</p>
-  <div style="overflow-x:auto"><table id="t"></table></div>
+<header class="top" id="topbar"></header>
+<main class="wrap">
+  <div class="page-head"><p class="eyebrow dark">Ledger explorer</p><h2>Signed hash-chain</h2></div>
+  <div class="card">
+    <p id="status">Loading...</p>
+    <p class="muted">Every block links to the previous one and is signed. Changing any past record breaks the chain and shows up here.</p>
+    <div style="overflow-x:auto"><table id="t"></table></div>
+  </div>
 </main>
+<script src="app.js"></script>
 <script>
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-fetch("/api/public/chain").then(r => r.json()).then(d => {
-  document.getElementById("status").innerHTML =
-    `Chain status: <b class="${d.chain_valid ? "ok" : "bad"}">${d.chain_valid ? "VALID" : "BROKEN"}</b>`;
-  document.getElementById("t").innerHTML =
-    "<tr><th>#</th><th>Time</th><th>Batch</th><th>Event</th><th>Block hash</th><th>OK</th></tr>" +
-    d.blocks.map(b => `<tr><td>${b.idx}</td><td>${new Date(b.ts * 1000).toLocaleString()}</td>
-      <td>${esc(b.batch_id)}</td><td>${esc(b.event_type)}</td><td>${esc(b.block_hash)}</td>
+fetch("/api/public/chain").then((r) => r.json()).then((d) => {
+  $("status").innerHTML = `Chain status: <span class="badge ${d.chain_valid ? "b-ok" : "b-bad"}">${d.chain_valid ? "VALID" : "BROKEN"}</span>`;
+  $("t").innerHTML = "<tr><th>#</th><th>Time</th><th>Batch</th><th>Event</th><th>Block hash</th><th>OK</th></tr>" +
+    d.blocks.map((b) => `<tr><td>${b.idx}</td><td>${new Date(b.ts * 1000).toLocaleString()}</td>
+      <td><a href="verify.html?id=${encodeURIComponent(b.batch_id)}">${esc(b.batch_id)}</a></td><td>${esc(b.event_type)}</td>
+      <td><code>${esc(b.block_hash)}</code></td>
       <td class="${b.valid ? "ok" : "bad"}">${b.valid ? "yes" : "NO"}</td></tr>`).join("");
-});
+}).catch(() => { $("status").textContent = "Could not load the ledger."; });
 </script>
 </body>
 </html>

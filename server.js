@@ -15,6 +15,8 @@ const app = express();
 app.set("trust proxy", true);
 app.use(express.json({ limit: "6mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+// QR scanner library (served from our own server, no CDN needed)
+app.use("/vendor/jsqr", express.static(path.join(__dirname, "node_modules", "jsqr", "dist")));
 
 seedIfEmpty();
 
@@ -32,13 +34,13 @@ function readImage(dataUrl) {
 const PORTAL_ROLE = { farmer: "farmer", lab: "laboratory" };
 
 app.post("/api/auth/login", (req, res) => {
-  const { email, password, portal } = req.body || {};
-  const u = db.prepare("SELECT * FROM users WHERE email=?").get(String(email || "").toLowerCase());
+  const { username, password, portal } = req.body || {};
+  const u = db.prepare("SELECT * FROM users WHERE username=?").get(String(username || "").trim().toLowerCase());
   if (!u || !bcrypt.compareSync(String(password || ""), u.password_hash))
-    return res.status(401).json({ error: "Invalid email or password" });
+    return res.status(401).json({ error: "Invalid username or password" });
   if (u.status !== "approved") return res.status(403).json({ error: "Account not approved yet" });
   if (portal && PORTAL_ROLE[portal] !== u.role)
-    return res.status(403).json({ error: `This account cannot log in on the ${portal} page` });
+    return res.status(403).json({ error: `This account cannot log in as ${portal === "lab" ? "laboratory" : portal}` });
   audit(u.id, "login");
   res.json({ token: signToken(u), user: { id: u.id, name: u.name, role: u.role } });
 });
